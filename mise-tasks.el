@@ -307,7 +307,8 @@ Returns nil when no recognised config file is present at ROOT.  Used by
 
 STDOUT and STDERR are the captured output streams as strings.  STDERR is
 captured separately because mise reports its untrusted-config error only
-on stderr, and `mise-tasks--call-mise-trusting' needs to see it.  Sets
+on stderr, and `mise-tasks--untrusted-config' inspects it from
+`mise-tasks--parse-json-output' to raise the typed trust signal.  Sets
 `MISE_EXPERIMENTAL' in the subprocess environment according to
 `mise-tasks-experimental-env' so monorepo and other experimental
 features engage even when the user runs Emacs from a GUI launcher that
@@ -351,7 +352,10 @@ nil so they fall through unchanged."
   "Ask whether to trust the mise config at PATH; return non-nil to proceed.
 
 Displays PATH in another window while prompting so the user can read the
-config before granting trust, then restores the prior window layout."
+config before granting trust, then restores the prior window layout.
+Uses `find-file-noselect' so the buffer is opened with its proper major
+mode (TOML syntax highlighting etc.) and remains in the buffer list
+after the prompt — handy when the user wants to keep inspecting it."
   (let ((buf (and (file-readable-p path) (find-file-noselect path))))
     (save-window-excursion
       (when buf (display-buffer buf))
@@ -417,11 +421,12 @@ only when the user explicitly runs `mise-tasks-trust'.  This guarantees
 that an automatic caller (a `find-file-hook', `projectile-switch-project'
 action, eager auto-compile, etc.) can never trigger an interactive trust
 dialog by accident."
-  (condition-case _
+  (condition-case err
       (mise-tasks--list-tasks root)
     (mise-tasks-untrusted
      (user-error
-      "Mise project not trusted; run %s to trust it first"
+      "Mise config %s not trusted; run %s to trust it first"
+      (cadr err)
       (substitute-command-keys "\\[mise-tasks-trust]")))))
 
 (defun mise-tasks--read-json-array (string)

@@ -364,7 +364,8 @@ CWD-MATCH is a substring matched against the call's CWD."
                (lambda (_path) (setq prompted t) t)))
       (let ((err (should-error (mise-tasks--list-tasks-or-suggest-trust "/r/")
                                :type 'user-error)))
-        (should (string-match-p "mise-tasks-trust" (cadr err))))
+        (should (string-match-p "mise-tasks-trust" (cadr err)))
+        (should (string-match-p "/r/mise.toml" (cadr err))))
       (should-not prompted)
       (should (zerop trust-calls)))))
 
