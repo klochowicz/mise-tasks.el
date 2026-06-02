@@ -311,71 +311,95 @@ CWD-MATCH is a substring matched against the call's CWD."
   (should-not (mise-tasks--untrusted-config 1 ""))
   (should-not (mise-tasks--untrusted-config 1 nil)))
 
-;;;; Trust flow (prompt + trust + retry loop)
+;;;; Trust flow (signal from discovery)
 
-(ert-deftest mise-tasks-test-trusting-passes-through-on-success ()
-  ;; When mise succeeds, there is no prompt and no `mise trust' call —
-  ;; just the result.
-  (let ((prompted nil) (trusted nil))
-    (cl-letf (((symbol-function 'mise-tasks--call-mise)
-               (lambda (args _root)
-                 (if (equal (car args) "trust")
-                     (progn (setq trusted t) (list 0 "" ""))
-                   (list 0 "[]" ""))))
-              ((symbol-function 'y-or-n-p)
-               (lambda (&rest _) (setq prompted t) t)))
-      (should (equal (mise-tasks--call-mise-trusting '("tasks" "--json") "/r/")
-                     (list 0 "[]" "")))
+(ert-deftest mise-tasks-test-parse-json-signals-on-untrusted ()
+  ;; Discovery must surface the untrust as a typed signal so only
+  ;; interactive entry points (not background discovery) drive the UX.
+  (cl-letf (((symbol-function 'mise-tasks--call-mise)
+             (lambda (&rest _)
+               (list 1 "" "mise ERROR Config files in /r/mise.toml are not trusted."))))
+    (let ((err (should-error (mise-tasks--parse-json-output
+                              '("tasks" "--json") "/r/")
+                             :type 'mise-tasks-untrusted)))
+      (should (equal (cadr err) "/r/mise.toml")))))
+
+(ert-deftest mise-tasks-test-parse-json-passes-through-on-success ()
+  ;; A successful mise call must NOT raise the trust signal.
+  (cl-letf (((symbol-function 'mise-tasks--call-mise)
+             (lambda (&rest _) (list 0 "[]" ""))))
+    (should (equal (mise-tasks--parse-json-output '("tasks" "--json") "/r/")
+                   nil))))
+
+;;;; Trust flow (interactive entry-point wrapper)
+
+(ert-deftest mise-tasks-test-list-tasks-trusting-passes-through ()
+  ;; When discovery returns tasks cleanly, the wrapper neither prompts
+  ;; nor calls `mise trust'.
+  (let ((prompted nil) (trust-calls 0))
+    (cl-letf (((symbol-function 'mise-tasks--list-tasks)
+               (lambda (_root) '((:name "lint"))))
+              ((symbol-function 'mise-tasks--trust-all)
+               (lambda (_root) (setq trust-calls (1+ trust-calls))))
+              ((symbol-function 'mise-tasks--confirm-trust)
+               (lambda (_path) (setq prompted t) t)))
+      (should (equal (mise-tasks--list-tasks-trusting "/r/")
+                     '((:name "lint"))))
       (should-not prompted)
-      (should-not trusted))))
+      (should (zerop trust-calls)))))
 
-(ert-deftest mise-tasks-test-trusting-trusts-and-retries-on-confirm ()
-  ;; Untrusted -> confirm -> `mise trust <path>' -> retry succeeds.
-  (let ((trusted-path nil)
-        (responses (list
-                    (list 1 "" "mise ERROR Config files in /r/mise.toml are not trusted.")
-                    (list 0 "[]" ""))))
-    (cl-letf (((symbol-function 'mise-tasks--call-mise)
-               (lambda (args _root)
-                 (if (equal (car args) "trust")
-                     (progn (setq trusted-path (cadr args)) (list 0 "" ""))
-                   (pop responses))))
-              ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
-      (should (equal (mise-tasks--call-mise-trusting '("tasks" "--json") "/r/")
-                     (list 0 "[]" "")))
-      (should (equal trusted-path "/r/mise.toml")))))
+(ert-deftest mise-tasks-test-list-tasks-trusting-trusts-and-retries ()
+  ;; Untrusted -> confirm -> `mise trust --all' (one call regardless of
+  ;; how deep the parent chain is) -> retry succeeds.
+  (let* ((trust-calls 0)
+         (calls 0)
+         (list-tasks
+          (lambda (_root)
+            (setq calls (1+ calls))
+            (if (= calls 1)
+                (signal 'mise-tasks-untrusted '("/r/mise.toml"))
+              '((:name "lint"))))))
+    (cl-letf (((symbol-function 'mise-tasks--list-tasks) list-tasks)
+              ((symbol-function 'mise-tasks--trust-all)
+               (lambda (_root) (setq trust-calls (1+ trust-calls))))
+              ((symbol-function 'mise-tasks--confirm-trust)
+               (lambda (_path) t)))
+      (should (equal (mise-tasks--list-tasks-trusting "/r/")
+                     '((:name "lint"))))
+      (should (= trust-calls 1))
+      (should (= calls 2)))))
 
-(ert-deftest mise-tasks-test-trusting-signals-on-decline ()
-  ;; Declining the prompt must raise a clear error, not silently return
-  ;; "no tasks", and must not run `mise trust'.
-  (let ((trusted nil))
-    (cl-letf (((symbol-function 'mise-tasks--call-mise)
-               (lambda (args _root)
-                 (if (equal (car args) "trust")
-                     (progn (setq trusted t) (list 0 "" ""))
-                   (list 1 "" "mise ERROR Config files in /r/mise.toml are not trusted."))))
-              ((symbol-function 'y-or-n-p) (lambda (&rest _) nil)))
-      (should-error (mise-tasks--call-mise-trusting '("tasks" "--json") "/r/")
+(ert-deftest mise-tasks-test-list-tasks-trusting-errors-on-decline ()
+  ;; Declining the prompt must raise a clear `user-error' and never call
+  ;; `mise trust'.
+  (let ((trust-calls 0))
+    (cl-letf (((symbol-function 'mise-tasks--list-tasks)
+               (lambda (_root)
+                 (signal 'mise-tasks-untrusted '("/r/mise.toml"))))
+              ((symbol-function 'mise-tasks--trust-all)
+               (lambda (_root) (setq trust-calls (1+ trust-calls))))
+              ((symbol-function 'mise-tasks--confirm-trust)
+               (lambda (_path) nil)))
+      (should-error (mise-tasks--list-tasks-trusting "/r/")
                     :type 'user-error)
-      (should-not trusted))))
+      (should (zerop trust-calls)))))
 
-(ert-deftest mise-tasks-test-trusting-handles-nested-untrusted ()
-  ;; Trusting the nearest config reveals the next one up the tree; the
-  ;; loop must resolve both with one prompt each.
-  (let ((trust-calls 0)
-        (responses (list
-                    (list 1 "" "mise ERROR Config files in /r/sub/mise.toml are not trusted.")
-                    (list 1 "" "mise ERROR Config files in /r/mise.toml are not trusted.")
-                    (list 0 "[]" ""))))
+(ert-deftest mise-tasks-test-trust-all-invokes-mise-trust-all ()
+  ;; Sanity: `mise-tasks--trust-all' calls `mise trust --all' (not the
+  ;; per-file `mise trust <path>') so a single confirmation covers
+  ;; nested parents.
+  (let ((captured-args nil))
     (cl-letf (((symbol-function 'mise-tasks--call-mise)
                (lambda (args _root)
-                 (if (equal (car args) "trust")
-                     (progn (setq trust-calls (1+ trust-calls)) (list 0 "" ""))
-                   (pop responses))))
-              ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
-      (should (equal (mise-tasks--call-mise-trusting '("tasks" "--json") "/r/")
-                     (list 0 "[]" "")))
-      (should (= trust-calls 2)))))
+                 (setq captured-args args)
+                 (list 0 "" ""))))
+      (mise-tasks--trust-all "/r/")
+      (should (equal captured-args '("trust" "--all"))))))
+
+(ert-deftest mise-tasks-test-trust-all-signals-on-failure ()
+  (cl-letf (((symbol-function 'mise-tasks--call-mise)
+             (lambda (&rest _) (list 1 "" "mise ERROR something broke"))))
+    (should-error (mise-tasks--trust-all "/r/") :type 'user-error)))
 
 (provide 'mise-tasks-test)
 
