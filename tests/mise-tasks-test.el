@@ -331,11 +331,11 @@ CWD-MATCH is a substring matched against the call's CWD."
     (should (equal (mise-tasks--parse-json-output '("tasks" "--json") "/r/")
                    nil))))
 
-;;;; Trust flow (interactive entry-point wrapper)
+;;;; Trust flow (interactive entry-point wrapper never prompts)
 
-(ert-deftest mise-tasks-test-list-tasks-trusting-passes-through ()
+(ert-deftest mise-tasks-test-list-tasks-or-suggest-trust-passes-through ()
   ;; When discovery returns tasks cleanly, the wrapper neither prompts
-  ;; nor calls `mise trust'.
+  ;; nor touches the trust machinery — it just forwards the result.
   (let ((prompted nil) (trust-calls 0))
     (cl-letf (((symbol-function 'mise-tasks--list-tasks)
                (lambda (_root) '((:name "lint"))))
@@ -343,46 +343,75 @@ CWD-MATCH is a substring matched against the call's CWD."
                (lambda (_root) (setq trust-calls (1+ trust-calls))))
               ((symbol-function 'mise-tasks--confirm-trust)
                (lambda (_path) (setq prompted t) t)))
-      (should (equal (mise-tasks--list-tasks-trusting "/r/")
+      (should (equal (mise-tasks--list-tasks-or-suggest-trust "/r/")
                      '((:name "lint"))))
       (should-not prompted)
       (should (zerop trust-calls)))))
 
-(ert-deftest mise-tasks-test-list-tasks-trusting-trusts-and-retries ()
-  ;; Untrusted -> confirm -> `mise trust --all' (one call regardless of
-  ;; how deep the parent chain is) -> retry succeeds.
-  (let* ((trust-calls 0)
-         (calls 0)
-         (list-tasks
-          (lambda (_root)
-            (setq calls (1+ calls))
-            (if (= calls 1)
-                (signal 'mise-tasks-untrusted '("/r/mise.toml"))
-              '((:name "lint"))))))
-    (cl-letf (((symbol-function 'mise-tasks--list-tasks) list-tasks)
-              ((symbol-function 'mise-tasks--trust-all)
-               (lambda (_root) (setq trust-calls (1+ trust-calls))))
-              ((symbol-function 'mise-tasks--confirm-trust)
-               (lambda (_path) t)))
-      (should (equal (mise-tasks--list-tasks-trusting "/r/")
-                     '((:name "lint"))))
-      (should (= trust-calls 1))
-      (should (= calls 2)))))
-
-(ert-deftest mise-tasks-test-list-tasks-trusting-errors-on-decline ()
-  ;; Declining the prompt must raise a clear `user-error' and never call
-  ;; `mise trust'.
-  (let ((trust-calls 0))
+(ert-deftest mise-tasks-test-list-tasks-or-suggest-trust-never-prompts ()
+  ;; The critical invariant: even when discovery raises the untrust
+  ;; signal, the entry-point wrapper MUST NOT prompt or call `mise
+  ;; trust' — that prevents auto-callers (project-open hooks, etc.) from
+  ;; triggering a dialog.  It must raise a `user-error' pointing the
+  ;; user at `mise-tasks-trust'.
+  (let ((prompted nil) (trust-calls 0))
     (cl-letf (((symbol-function 'mise-tasks--list-tasks)
                (lambda (_root)
                  (signal 'mise-tasks-untrusted '("/r/mise.toml"))))
               ((symbol-function 'mise-tasks--trust-all)
                (lambda (_root) (setq trust-calls (1+ trust-calls))))
               ((symbol-function 'mise-tasks--confirm-trust)
-               (lambda (_path) nil)))
-      (should-error (mise-tasks--list-tasks-trusting "/r/")
-                    :type 'user-error)
+               (lambda (_path) (setq prompted t) t)))
+      (let ((err (should-error (mise-tasks--list-tasks-or-suggest-trust "/r/")
+                               :type 'user-error)))
+        (should (string-match-p "mise-tasks-trust" (cadr err))))
+      (should-not prompted)
       (should (zerop trust-calls)))))
+
+;;;; mise-tasks-trust command (the only place that prompts)
+
+(ert-deftest mise-tasks-test-trust-command-confirms-and-trusts ()
+  ;; On confirm, the command shows the config, prompts once, and runs
+  ;; `mise trust --all' at the project root.
+  (let ((confirmed-path nil) (trust-root nil))
+    (cl-letf (((symbol-function 'mise-tasks--project-root) (lambda () "/r/"))
+              ((symbol-function 'mise-tasks--primary-config)
+               (lambda (_root) "/r/mise.toml"))
+              ((symbol-function 'mise-tasks--confirm-trust)
+               (lambda (path) (setq confirmed-path path) t))
+              ((symbol-function 'mise-tasks--trust-all)
+               (lambda (root) (setq trust-root root))))
+      (mise-tasks-trust)
+      (should (equal confirmed-path "/r/mise.toml"))
+      (should (equal trust-root "/r/")))))
+
+(ert-deftest mise-tasks-test-trust-command-aborts-on-decline ()
+  ;; Declining must raise `user-error' and skip `mise trust --all'.
+  (let ((trust-calls 0))
+    (cl-letf (((symbol-function 'mise-tasks--project-root) (lambda () "/r/"))
+              ((symbol-function 'mise-tasks--primary-config)
+               (lambda (_root) "/r/mise.toml"))
+              ((symbol-function 'mise-tasks--confirm-trust)
+               (lambda (_path) nil))
+              ((symbol-function 'mise-tasks--trust-all)
+               (lambda (_root) (setq trust-calls (1+ trust-calls)))))
+      (should-error (mise-tasks-trust) :type 'user-error)
+      (should (zerop trust-calls)))))
+
+(ert-deftest mise-tasks-test-trust-command-falls-back-to-root ()
+  ;; When no recognised config file is present (edge case), pass the
+  ;; project root instead of nil so the confirm prompt still gets a
+  ;; meaningful path.
+  (let ((confirmed-path nil))
+    (cl-letf (((symbol-function 'mise-tasks--project-root) (lambda () "/r/"))
+              ((symbol-function 'mise-tasks--primary-config)
+               (lambda (_root) nil))
+              ((symbol-function 'mise-tasks--confirm-trust)
+               (lambda (path) (setq confirmed-path path) t))
+              ((symbol-function 'mise-tasks--trust-all)
+               (lambda (_root) nil)))
+      (mise-tasks-trust)
+      (should (equal confirmed-path "/r/")))))
 
 (ert-deftest mise-tasks-test-trust-all-invokes-mise-trust-all ()
   ;; Sanity: `mise-tasks--trust-all' calls `mise trust --all' (not the
