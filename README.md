@@ -8,7 +8,7 @@ Complements the existing env-injection packages (`mise.el`, `gmise`, `emacs-mise
 
 - **Task discovery** via `mise tasks --json`, including global tasks (`~/.config/mise/config.toml`), project tasks (`mise.toml`), and gitignored override tasks (`mise.local.toml`).
 - **Monorepo support** — auto-detects `experimental_monorepo_root = true` and engages mise's experimental monorepo discovery (including setting `MISE_EXPERIMENTAL=1` in the subprocess env, which GUI Emacs sessions on macOS otherwise miss).
-- **Opt-in trust** — discovery never prompts on its own. When a project's config is not trusted yet, `mise-tasks-run` / `mise-tasks-list` raise a clear error pointing at `M-x mise-tasks-trust`, which shows the offending `mise.toml` in another window, asks `y`/`n`, and on confirmation runs `mise trust --all` at the project root. Mise persists trust in its own state directory, so future sessions never re-prompt — and an automatic caller (find-file hook, projectile-switch-project action) can never fire a trust dialog by accident.
+- **Trust deferred to mise** — the package never grants trust itself. When a project's config is not trusted yet, `mise-tasks-run` / `mise-tasks-list` raise a clear error telling you to run the stock `mise trust` command. Mise persists trust in its own state directory, so future sessions never re-prompt — and an automatic caller (find-file hook, projectile-switch-project action) can never fire a trust dialog by accident.
 - **Process management** — runs through `compile`, so `C-c C-k` / `M-x kill-compilation` works; `mise-tasks-kill` adds a SIGINT-then-SIGKILL escalation.
 - **Last-task memory** — `mise-tasks-run-last` re-runs the last task you picked in this project.
 
@@ -62,7 +62,6 @@ Opt in once with `(mise-tasks-projectile-mode 1)`; disable with `(mise-tasks-pro
 | `mise-tasks-run-last` | Re-run the last task in this project. |
 | `mise-tasks-list` | Tabulated browser of tasks. `RET` runs, `g` refreshes, `k` kills. |
 | `mise-tasks-kill` | SIGINT the running task; repeat to SIGKILL. |
-| `mise-tasks-trust` | Show the project's mise config, confirm, and run `mise trust --all`. The only command that grants trust. |
 
 ## Customisation
 
@@ -78,9 +77,9 @@ Opt in once with `(mise-tasks-projectile-mode 1)`; disable with `(mise-tasks-pro
 
 Calls `mise tasks --json --no-header` once at the project root. When `experimental_monorepo_root = true` is found in the root config, also passes `--all` and sets `MISE_EXPERIMENTAL=1` in the subprocess env so mise's monorepo task discovery engages even in GUI Emacs sessions that don't inherit your shell environment.
 
-If mise reports that the config is not trusted, discovery raises a `user-error` pointing at `M-x mise-tasks-trust`. Discovery itself never prompts — that guarantees no automatic caller (find-file hooks, `projectile-switch-project-action`, eager auto-compile, custom mode hooks) can ever pop a trust dialog when you open a project.
+If mise reports that the config is not trusted, discovery raises a `user-error` telling you to run the stock `mise trust` command. The package never grants trust itself — that guarantees no automatic caller (find-file hooks, `projectile-switch-project-action`, eager auto-compile, custom mode hooks) can ever pop a trust dialog when you open a project.
 
-`mise-tasks-trust` is the only command that grants trust: it displays the project's mise config in another window, prompts `y`/`n` once, and runs `mise trust --all` at the project root — a single call that covers nested parents. Mise persists the result in its own state directory (`~/.local/state/mise/trusted-configs/`), so subsequent sessions need nothing further.
+Trust is mise's own concern: run `mise trust` in the project once (it covers nested parents) and mise persists the result in its own state directory (`~/.local/state/mise/trusted-configs/`), so subsequent sessions need nothing further.
 
 ## Why this package exists
 
