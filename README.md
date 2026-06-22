@@ -8,7 +8,7 @@ Complements the existing env-injection packages (`mise.el`, `gmise`, `emacs-mise
 
 - **Task discovery** via `mise tasks --json`, including global tasks (`~/.config/mise/config.toml`), project tasks (`mise.toml`), and gitignored override tasks (`mise.local.toml`).
 - **Monorepo support** — auto-detects `experimental_monorepo_root = true` and engages mise's experimental monorepo discovery (including setting `MISE_EXPERIMENTAL=1` in the subprocess env, which GUI Emacs sessions on macOS otherwise miss).
-- **Trust prompt** — when a project's config is not trusted yet (e.g. a repo opened for the first time), discovery asks `y`/`n` and, on confirmation, runs `mise trust` before retrying instead of silently showing no tasks.
+- **Trust deferred to mise** — the package never grants trust itself. When a project's config is not trusted yet, `mise-tasks-run` / `mise-tasks-list` raise a clear error telling you to run the stock `mise trust` command. Mise persists trust in its own state directory, so future sessions never re-prompt — and an automatic caller (find-file hook, projectile-switch-project action) can never fire a trust dialog by accident.
 - **Process management** — runs through `compile`, so `C-c C-k` / `M-x kill-compilation` works; `mise-tasks-kill` adds a SIGINT-then-SIGKILL escalation.
 - **Last-task memory** — `mise-tasks-run-last` re-runs the last task you picked in this project.
 - **Lockfile highlighting** — `mise-tasks-lock-mode` fontifies `mise.lock` / `mise.local.lock` files, emphasising the mise-specific tokens on top of the base TOML highlighting.
@@ -94,7 +94,9 @@ Colours come from your theme's standard font-lock faces.
 
 Calls `mise tasks --json --no-header` once at the project root. When `experimental_monorepo_root = true` is found in the root config, also passes `--all` and sets `MISE_EXPERIMENTAL=1` in the subprocess env so mise's monorepo task discovery engages even in GUI Emacs sessions that don't inherit your shell environment.
 
-If mise reports that the config is not trusted, discovery prompts `y`/`n` and, on confirmation, runs `mise trust` for the named config file, then retries. Because trusting the nearest config can reveal the next untrusted one further up the tree, the prompt repeats until everything needed is trusted (one prompt per file). Declining raises a clear error rather than reporting an empty task list.
+If mise reports that the config is not trusted, discovery raises a `user-error` telling you to run the stock `mise trust` command. The package never grants trust itself — that guarantees no automatic caller (find-file hooks, `projectile-switch-project-action`, eager auto-compile, custom mode hooks) can ever pop a trust dialog when you open a project.
+
+Trust is mise's own concern: run `mise trust` in the project once (it covers nested parents) and mise persists the result in its own state directory (`~/.local/state/mise/trusted-configs/`), so subsequent sessions need nothing further.
 
 ## Why this package exists
 

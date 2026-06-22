@@ -46,10 +46,15 @@
 ;; so mise's monorepo task discovery engages even from GUI Emacs sessions
 ;; that don't inherit the user's shell environment.
 ;;
-;; When mise reports that a project's config is not trusted, discovery
-;; prompts (y/n) and, on confirmation, runs `mise trust' for the
-;; offending file before retrying — so a repository opened for the first
-;; time surfaces its tasks instead of silently appearing empty.
+;; Trust is left to mise.  This package never grants trust itself: if
+;; mise reports the config is not trusted, `mise-tasks-run' /
+;; `mise-tasks-list' / `mise-tasks-list-refresh' raise a clear error
+;; telling the user to run the stock `mise trust' command.  Mise persists
+;; the result in its own state directory, so subsequent sessions don't
+;; need any trust handling at all.  This means an automatic caller
+;; (find-file hook, `projectile-switch-project' action, eager
+;; auto-compile) can never trigger an interactive trust dialog by
+;; accident.
 
 ;;; Code:
 
@@ -132,7 +137,7 @@ TASK, when supplied programmatically, may be either a task name (string)
 or a task plist as returned by `mise-tasks--list-tasks'."
   (interactive)
   (let* ((root (mise-tasks--project-root))
-         (tasks (mise-tasks--list-tasks root))
+         (tasks (mise-tasks--list-tasks-or-suggest-trust root))
          (chosen (cond
                   ((null task) (mise-tasks--read-task tasks))
                   ((stringp task) (mise-tasks--resolve-task task tasks))
@@ -184,7 +189,7 @@ still running sends SIGKILL."
 RET runs the task at point; `g' refreshes; `k' kills the running task."
   (interactive)
   (let* ((root (mise-tasks--project-root))
-         (tasks (mise-tasks--list-tasks root))
+         (tasks (mise-tasks--list-tasks-or-suggest-trust root))
          (buf (get-buffer-create (format "*mise tasks: %s*"
                                          (file-name-nondirectory
                                           (directory-file-name root))))))
@@ -273,7 +278,8 @@ project root has a mise config; otherwise walks up from
 
 STDOUT and STDERR are the captured output streams as strings.  STDERR is
 captured separately because mise reports its untrusted-config error only
-on stderr, and `mise-tasks--call-mise-trusting' needs to see it.  Sets
+on stderr, and `mise-tasks--untrusted-config' inspects it from
+`mise-tasks--parse-json-output' to raise the typed trust signal.  Sets
 `MISE_EXPERIMENTAL' in the subprocess environment according to
 `mise-tasks-experimental-env' so monorepo and other experimental
 features engage even when the user runs Emacs from a GUI launcher that
@@ -298,28 +304,9 @@ doesn't inherit shell env."
 
 ;;;; Config trust
 
-(defun mise-tasks--call-mise-trusting (args root)
-  "Run `mise ARGS' in ROOT, resolving the untrusted-config flow.
-
-Returns (EXIT STDOUT STDERR) like `mise-tasks--call-mise'.  When mise
-reports that a config file is not trusted, prompt via `y-or-n-p' and, on
-confirmation, run `mise trust' for the offending file before retrying.
-Trusting the nearest config can reveal the next untrusted file up the
-tree, so this retries until the error clears, the user declines
-\(signalling `user-error'), or a safety cap is reached."
-  (let ((max-attempts 10)
-        (attempts 0))
-    (catch 'result
-      (while t
-        (pcase-let* ((result (mise-tasks--call-mise args root))
-                     (`(,exit ,_ ,stderr) result)
-                     (path (mise-tasks--untrusted-config exit stderr)))
-          (when (or (null path) (>= attempts max-attempts))
-            (throw 'result result))
-          (unless (mise-tasks--confirm-trust path)
-            (user-error "Cannot list mise tasks: config not trusted (%s)" path))
-          (mise-tasks--trust-config path root)
-          (setq attempts (1+ attempts)))))))
+(define-error 'mise-tasks-untrusted
+  "Mise config is not trusted"
+  'user-error)
 
 (defun mise-tasks--untrusted-config (exit stderr)
   "Return the untrusted config path mise named in STDERR, or nil.
@@ -331,18 +318,6 @@ nil so they fall through unchanged."
        stderr
        (string-match "Config files in \\(.*\\) are not trusted" stderr)
        (match-string 1 stderr)))
-
-(defun mise-tasks--confirm-trust (path)
-  "Ask whether to trust the mise config at PATH; return non-nil to proceed."
-  (y-or-n-p (format "Mise config not trusted: %s -- trust it? " path)))
-
-(defun mise-tasks--trust-config (path root)
-  "Trust the mise config at PATH by running `mise trust PATH' in ROOT.
-Signal `user-error' when mise fails to trust the file."
-  (pcase-let ((`(,exit ,_ ,stderr) (mise-tasks--call-mise (list "trust" path) root)))
-    (unless (zerop exit)
-      (user-error "Mise trust failed for %s: %s"
-                  path (string-trim (or stderr ""))))))
 
 ;;;; Task discovery
 
@@ -367,15 +342,36 @@ Each task is a plist with keys:
 
 (defun mise-tasks--parse-json-output (args cwd)
   "Run `mise ARGS' in CWD and parse JSON output into task plists.
-Resolves the untrusted-config flow first (see
-`mise-tasks--call-mise-trusting').  Returns nil on parse failure so
+
+Signals `mise-tasks-untrusted' (with the offending path as data) when
+mise reports the config is not trusted, leaving trust to the user via
+the stock `mise trust' command.  Returns nil on parse failure so
 callers can fall back."
-  (pcase-let ((`(,exit ,output ,_) (mise-tasks--call-mise-trusting args cwd)))
+  (pcase-let* ((`(,exit ,output ,stderr) (mise-tasks--call-mise args cwd))
+               (untrusted (mise-tasks--untrusted-config exit stderr)))
+    (when untrusted
+      (signal 'mise-tasks-untrusted (list untrusted)))
     (when (zerop exit)
       (condition-case _
           (mapcar #'mise-tasks--json-to-plist
                   (mise-tasks--read-json-array output))
         (error nil)))))
+
+(defun mise-tasks--list-tasks-or-suggest-trust (root)
+  "Discovery for interactive entry points.
+
+Returns the task plists from `mise-tasks--list-tasks', or signals a
+`user-error' telling the user to run the stock `mise trust' command when
+mise reports the config is not trusted.  The package never grants trust
+itself, so an automatic caller (a `find-file-hook',
+`projectile-switch-project' action, eager auto-compile, etc.) can never
+trigger an interactive trust dialog by accident."
+  (condition-case err
+      (mise-tasks--list-tasks root)
+    (mise-tasks-untrusted
+     (user-error
+      "Mise config %s not trusted; run `mise trust' to trust it first"
+      (cadr err)))))
 
 (defun mise-tasks--read-json-array (string)
   "Parse STRING as a JSON array using whichever parser is available."
@@ -596,7 +592,8 @@ filename to keep both selectable."
 (defun mise-tasks-list-refresh ()
   "Re-query mise and refresh the task list."
   (interactive)
-  (setq mise-tasks--list-tasks (mise-tasks--list-tasks mise-tasks--list-root))
+  (setq mise-tasks--list-tasks
+        (mise-tasks--list-tasks-or-suggest-trust mise-tasks--list-root))
   (mise-tasks--list-refresh))
 
 (defun mise-tasks-list-run-at-point ()
