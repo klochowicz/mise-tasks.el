@@ -120,6 +120,8 @@ mise run clean        # remove .elc files
 
 CI on GitHub Actions runs against Emacs 28.1, 29.4, and 30.1 snapshot.
 
+Parts of this package were written with the assistance of [Claude Code](https://claude.com/claude-code), as disclosed in the `Assisted-by` file header per [MELPA's attribution guidelines](https://github.com/melpa/melpa/blob/master/CONTRIBUTING.org). All code is reviewed, tested, and maintained by the author.
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).

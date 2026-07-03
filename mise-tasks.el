@@ -3,6 +3,7 @@
 ;; Copyright (C) 2026 Mariusz Klochowicz
 
 ;; Author: Mariusz Klochowicz <mariusz@klochowicz.com>
+;; Assisted-by: Claude Code:claude-opus-4-7
 ;; Maintainer: Mariusz Klochowicz <mariusz@klochowicz.com>
 ;; URL: https://github.com/klochowicz/mise-tasks.el
 ;; Version: 0.1.0
@@ -358,7 +359,7 @@ callers can fall back."
         (error nil)))))
 
 (defun mise-tasks--list-tasks-or-suggest-trust (root)
-  "Discovery for interactive entry points.
+  "Discovery for interactive entry points, for the project at ROOT.
 
 Returns the task plists from `mise-tasks--list-tasks', or signals a
 `user-error' telling the user to run the stock `mise trust' command when
